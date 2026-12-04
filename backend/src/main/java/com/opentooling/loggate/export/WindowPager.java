@@ -41,8 +41,8 @@ import java.util.function.Consumer;
  * export. At the default limit of 5000 this needs 5000 lines in the same
  * nanosecond from one selector, which is implausible - but it is a real
  * constraint, not a theoretical one, so it fails loudly if it ever happens.
- * A retry may use a smaller page than the configured limit; paging still
- * follows whether that page came back full.
+ * A retry may use a smaller page than the configured limit; subsequent pages
+ * keep using that smaller limit.
  */
 public class WindowPager {
 
@@ -64,13 +64,15 @@ public class WindowPager {
    */
   public long forEachEntry(String selector, ExportWindow window, Consumer<LogEntry> sink) {
     long start = window.fromNanos();
+    int currentPageLimit = pageLimit;
     long boundaryNanos = Long.MIN_VALUE;
     Map<LogEntry.EntryKey, Integer> emittedAtBoundary = new HashMap<>();
     long emitted = 0;
 
     while (true) {
       QueryPage page =
-          client.queryRange(selector, Timestamps.fromNanos(start), window.to(), pageLimit);
+          client.queryRange(selector, Timestamps.fromNanos(start), window.to(), currentPageLimit);
+      currentPageLimit = page.limit();
       List<LogEntry> entries = page.entries();
       if (entries.isEmpty()) {
         return emitted;
