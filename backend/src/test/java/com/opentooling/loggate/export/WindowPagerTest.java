@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.opentooling.loggate.loki.FakeLokiClient;
 import com.opentooling.loggate.loki.LogEntry;
 import com.opentooling.loggate.loki.LokiException;
+import com.opentooling.loggate.loki.QueryPage;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -54,6 +55,28 @@ class WindowPagerTest {
     assertThat(lines).hasSize(25).doesNotHaveDuplicates();
     assertThat(lines.getFirst()).isEqualTo("line-0");
     assertThat(lines.getLast()).isEqualTo("line-24");
+  }
+
+  @Test
+  void keepsTheReducedLimitForSubsequentPages() {
+    List<Integer> requestedLimits = new ArrayList<>();
+    var loki =
+        new FakeLokiClient() {
+          @Override
+          public QueryPage queryRange(String selector, Instant from, Instant to, int limit) {
+            requestedLimits.add(limit);
+            return super.queryRange(selector, from, to, requestedLimits.size() == 1 ? 3 : limit);
+          }
+        };
+    for (int i = 0; i < 7; i++) {
+      loki.entry(BASE + i * SECOND, "api-0", "line-" + i);
+    }
+
+    List<String> lines = drain(loki, 10);
+
+    assertThat(lines)
+        .containsExactly("line-0", "line-1", "line-2", "line-3", "line-4", "line-5", "line-6");
+    assertThat(requestedLimits).containsExactly(10, 3, 3, 3);
   }
 
   @Test
