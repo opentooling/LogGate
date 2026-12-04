@@ -1,6 +1,8 @@
 package com.opentooling.loggate.loki;
 
 import com.opentooling.loggate.config.LogGateProperties;
+import java.net.SocketTimeoutException;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -12,6 +14,7 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 import tools.jackson.databind.JsonNode;
@@ -20,10 +23,11 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * Loki read API over HTTP.
  *
- * <p>Retries are bounded and back off, honouring {@code Retry-After} when Loki
- * sends it. The intent is that a badly sized export degrades itself rather than
- * becoming an incident for everyone reading dashboards: exports are expected to
- * run against their own tenant or read pool, and to slow down when told to.
+ * <p>Retries for retryable HTTP responses and client timeouts are bounded and
+ * back off, honouring {@code Retry-After} when Loki sends it. The intent is that
+ * a badly sized export degrades itself rather than becoming an incident for
+ * everyone reading dashboards: exports are expected to run against their own
+ * tenant or read pool, and to slow down when told to.
  */
 public class HttpLokiClient implements LokiClient {
 
@@ -219,6 +223,18 @@ public class HttpLokiClient implements LokiClient {
             MAX_ATTEMPTS);
         pause(wait);
         backoff = nextBackoff(backoff);
+      } catch (ResourceAccessException e) {
+        if (!isTimeout(e)) {
+          throw e;
+        }
+        last = e;
+        log.warn(
+            "Loki request timed out, retrying in {} (attempt {}/{})",
+            backoff,
+            attempt,
+            MAX_ATTEMPTS);
+        pause(backoff);
+        backoff = nextBackoff(backoff);
       }
     }
     throw new LokiException("Loki did not succeed after " + MAX_ATTEMPTS + " attempts", last);
@@ -241,9 +257,18 @@ public class HttpLokiClient implements LokiClient {
     log.warn("reducing Loki query limit from {} to {} for retry", current, RETRY_QUERY_LIMIT);
   }
 
-  /** 429 and 5xx are worth retrying; anything else is our fault, not load. */
+  /** Only 429 and 5xx HTTP responses are retried. */
   private static boolean isRetryable(HttpStatusCode status) {
     return status.value() == 429 || status.is5xxServerError();
+  }
+
+  private static boolean isTimeout(ResourceAccessException exception) {
+    for (Throwable cause = exception; cause != null; cause = cause.getCause()) {
+      if (cause instanceof HttpTimeoutException || cause instanceof SocketTimeoutException) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Package-private so the header handling can be tested without a server. */
