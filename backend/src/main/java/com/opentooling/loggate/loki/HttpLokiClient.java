@@ -23,11 +23,10 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * Loki read API over HTTP.
  *
- * <p>Retries for retryable HTTP responses and client timeouts are bounded and
- * back off, honouring {@code Retry-After} when Loki sends it. The intent is that
- * a badly sized export degrades itself rather than becoming an incident for
- * everyone reading dashboards: exports are expected to run against their own
- * tenant or read pool, and to slow down when told to.
+ * <p>Retries are bounded and back off, honouring {@code Retry-After} when Loki
+ * sends it. The intent is that a badly sized export degrades itself rather than
+ * becoming an incident for everyone reading dashboards: exports are expected to
+ * run against their own tenant or read pool, and to slow down when told to.
  */
 public class HttpLokiClient implements LokiClient {
 
@@ -257,7 +256,7 @@ public class HttpLokiClient implements LokiClient {
     log.warn("reducing Loki query limit from {} to {} for retry", current, RETRY_QUERY_LIMIT);
   }
 
-  /** Only 429 and 5xx HTTP responses are retried. */
+  /** 429 and 5xx are worth retrying; anything else is our fault, not load. */
   private static boolean isRetryable(HttpStatusCode status) {
     return status.value() == 429 || status.is5xxServerError();
   }
