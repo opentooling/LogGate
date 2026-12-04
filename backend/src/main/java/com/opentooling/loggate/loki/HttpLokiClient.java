@@ -207,36 +207,48 @@ public class HttpLokiClient implements LokiClient {
                 .body(String.class);
         return json.readTree(body == null ? "{}" : body);
       } catch (RestClientResponseException e) {
-        if (!isRetryable(e.getStatusCode())) {
-          throw new LokiException(
-              "Loki returned %d: %s".formatted(e.getStatusCode().value(), e.getStatusText()), e);
-        }
+        backoff = backoffAfterResponseFailure(e, attempt, backoff);
         last = e;
-        onThrottle.accept(Integer.toString(e.getStatusCode().value()));
-        Duration wait = retryAfter(e.getResponseHeaders()).orElse(backoff);
-        log.warn(
-            "Loki returned {}, retrying in {} (attempt {}/{})",
-            e.getStatusCode().value(),
-            wait,
-            attempt,
-            MAX_ATTEMPTS);
-        pause(wait);
-        backoff = nextBackoff(backoff);
       } catch (ResourceAccessException e) {
-        if (!isTimeout(e)) {
-          throw e;
-        }
+        backoff = backoffAfterTimeout(e, attempt, backoff);
         last = e;
-        log.warn(
-            "Loki request timed out, retrying in {} (attempt {}/{})",
-            backoff,
-            attempt,
-            MAX_ATTEMPTS);
-        pause(backoff);
-        backoff = nextBackoff(backoff);
       }
     }
     throw new LokiException("Loki did not succeed after " + MAX_ATTEMPTS + " attempts", last);
+  }
+
+  private Duration backoffAfterResponseFailure(
+      RestClientResponseException exception, int attempt, Duration backoff) {
+    if (!isRetryable(exception.getStatusCode())) {
+      throw new LokiException(
+          "Loki returned %d: %s"
+              .formatted(exception.getStatusCode().value(), exception.getStatusText()),
+          exception);
+    }
+    onThrottle.accept(Integer.toString(exception.getStatusCode().value()));
+    Duration wait = retryAfter(exception.getResponseHeaders()).orElse(backoff);
+    log.warn(
+        "Loki returned {}, retrying in {} (attempt {}/{})",
+        exception.getStatusCode().value(),
+        wait,
+        attempt,
+        MAX_ATTEMPTS);
+    pause(wait);
+    return nextBackoff(backoff);
+  }
+
+  private Duration backoffAfterTimeout(
+      ResourceAccessException exception, int attempt, Duration backoff) {
+    if (!isTimeout(exception)) {
+      throw exception;
+    }
+    log.warn(
+        "Loki request timed out, retrying in {} (attempt {}/{})",
+        backoff,
+        attempt,
+        MAX_ATTEMPTS);
+    pause(backoff);
+    return nextBackoff(backoff);
   }
 
   /**
