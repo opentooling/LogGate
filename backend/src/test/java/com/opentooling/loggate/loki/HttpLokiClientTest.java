@@ -5,11 +5,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.queryParam;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withException;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 import com.opentooling.loggate.config.LogGateProperties;
 import com.opentooling.loggate.config.TestProperties;
+import java.io.IOException;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -65,6 +68,36 @@ class HttpLokiClientTest {
         .containsEntry("platform-dev", 349_552L)
         .containsEntry("payments-dev", 351_330L);
     assertThat(estimate.totalBytes()).isEqualTo(700_882L);
+    server.verify();
+  }
+
+  @Test
+  void reducesTheQueryLimitOnRetryAfterAClientTimeout() {
+    server
+        .expect(requestTo(Matchers.containsString("/query_range")))
+        .andExpect(queryParam("limit", "5000"))
+        .andRespond(withException(new HttpTimeoutException("request timed out")));
+    server
+        .expect(requestTo(Matchers.containsString("/query_range")))
+        .andExpect(queryParam("limit", "1000"))
+        .andRespond(withSuccess("{\"data\":{\"result\":[]}}", MediaType.APPLICATION_JSON));
+
+    QueryPage page = client("").queryRange("{}", FROM, TO, 5000);
+
+    assertThat(page.limit()).isEqualTo(1000);
+    assertThat(slept).containsExactly(Duration.ofSeconds(1));
+    server.verify();
+  }
+
+  @Test
+  void doesNotRetryANonTimeoutClientException() {
+    server
+        .expect(requestTo(Matchers.containsString("/query_range")))
+        .andRespond(withException(new IOException("connection failed")));
+
+    assertThatThrownBy(() -> client("").queryRange("{}", FROM, TO, 5000))
+        .isInstanceOf(org.springframework.web.client.ResourceAccessException.class);
+    assertThat(slept).isEmpty();
     server.verify();
   }
 

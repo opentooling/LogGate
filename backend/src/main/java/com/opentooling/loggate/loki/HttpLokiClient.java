@@ -1,6 +1,8 @@
 package com.opentooling.loggate.loki;
 
 import com.opentooling.loggate.config.LogGateProperties;
+import java.net.SocketTimeoutException;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -12,6 +14,7 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 import tools.jackson.databind.JsonNode;
@@ -204,24 +207,48 @@ public class HttpLokiClient implements LokiClient {
                 .body(String.class);
         return json.readTree(body == null ? "{}" : body);
       } catch (RestClientResponseException e) {
-        if (!isRetryable(e.getStatusCode())) {
-          throw new LokiException(
-              "Loki returned %d: %s".formatted(e.getStatusCode().value(), e.getStatusText()), e);
-        }
+        backoff = backoffAfterResponseFailure(e, attempt, backoff);
         last = e;
-        onThrottle.accept(Integer.toString(e.getStatusCode().value()));
-        Duration wait = retryAfter(e.getResponseHeaders()).orElse(backoff);
-        log.warn(
-            "Loki returned {}, retrying in {} (attempt {}/{})",
-            e.getStatusCode().value(),
-            wait,
-            attempt,
-            MAX_ATTEMPTS);
-        pause(wait);
-        backoff = nextBackoff(backoff);
+      } catch (ResourceAccessException e) {
+        backoff = backoffAfterTimeout(e, attempt, backoff);
+        last = e;
       }
     }
     throw new LokiException("Loki did not succeed after " + MAX_ATTEMPTS + " attempts", last);
+  }
+
+  private Duration backoffAfterResponseFailure(
+      RestClientResponseException exception, int attempt, Duration backoff) {
+    if (!isRetryable(exception.getStatusCode())) {
+      throw new LokiException(
+          "Loki returned %d: %s"
+              .formatted(exception.getStatusCode().value(), exception.getStatusText()),
+          exception);
+    }
+    onThrottle.accept(Integer.toString(exception.getStatusCode().value()));
+    Duration wait = retryAfter(exception.getResponseHeaders()).orElse(backoff);
+    log.warn(
+        "Loki returned {}, retrying in {} (attempt {}/{})",
+        exception.getStatusCode().value(),
+        wait,
+        attempt,
+        MAX_ATTEMPTS);
+    pause(wait);
+    return nextBackoff(backoff);
+  }
+
+  private Duration backoffAfterTimeout(
+      ResourceAccessException exception, int attempt, Duration backoff) {
+    if (!isTimeout(exception)) {
+      throw exception;
+    }
+    log.warn(
+        "Loki request timed out, retrying in {} (attempt {}/{})",
+        backoff,
+        attempt,
+        MAX_ATTEMPTS);
+    pause(backoff);
+    return nextBackoff(backoff);
   }
 
   /**
@@ -244,6 +271,15 @@ public class HttpLokiClient implements LokiClient {
   /** 429 and 5xx are worth retrying; anything else is our fault, not load. */
   private static boolean isRetryable(HttpStatusCode status) {
     return status.value() == 429 || status.is5xxServerError();
+  }
+
+  private static boolean isTimeout(ResourceAccessException exception) {
+    for (Throwable cause = exception; cause != null; cause = cause.getCause()) {
+      if (cause instanceof HttpTimeoutException || cause instanceof SocketTimeoutException) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Package-private so the header handling can be tested without a server. */
